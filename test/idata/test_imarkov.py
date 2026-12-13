@@ -4,6 +4,32 @@ import pytest
 import math
 
 
+def test_move_forward_shifts_observations_and_limits_history():
+    from unittest.mock import patch
+    from idata.imarkov import IMarkov, _DIM_MAX
+
+    mrk = IMarkov(name="shift_test", register=False)
+    with patch.object(mrk, "_activate", return_value={"result": 1}) as activate:
+        for value in range(_DIM_MAX + 2):
+            assert mrk._moveFwd(value, observe=True) == {"result": 1}
+            expected = list(range(value, max(-1, value - _DIM_MAX), -1))
+            assert mrk.obsVals == expected
+            activate.assert_called_with(actVals=expected, observe=True, generate=False)
+            assert activate.call_args.kwargs["actVals"] is not mrk.obsVals
+
+
+def test_observe_activates_newest_value_first():
+    from idata.imarkov import IMarkov
+
+    mrk = IMarkov(name="observe_order_test", register=False)
+    mrk.observe(1)
+    mrk.observe(2)
+
+    assert mrk.obsVals == [2, 1]
+    assert mrk.actPoint.pos("x") == 2
+    assert mrk.actPoint.val("mrk").actPoint.pos("x") == 1
+
+
 class TestIMarkovInit:
     """Test IMarkov initialization."""
 

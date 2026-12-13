@@ -10,19 +10,24 @@ from   .idata                 import InfoData
 #==============================================================================
 # Module's constants
 #------------------------------------------------------------------------------
-_VER    = '1.2.1'
+_VER    = '1.2.2'
 _IND    = '|  '                        # Info indentation
 
 _IPTYPE_MARKOV = 'ipMarkovGen'
 
 _AXES = {"x"   : "Value"}
 
-_VALS = {"obs" : {'name': "Observations",    "color": '#1f77b4'}
-        ,"loc" : {'name': "Local prob",      "color": '#ff7f0e'}
-        ,"pro" : {'name': "Joint prob",      "color": '#d62728'}
-        ,"for" : {'name': "Force",           "color": '#2ca02c'}
+_VALS = {"obs" : {'name': "Observations",    "color": '#9467bd'}
+        ,"loc" : {'name': "Local prob",      "color": '#2ca02c'}
+        ,"pro" : {'name': "Joint prob",      "color": '#1f77b4'}
+        ,"dis" : {'name': "Discrimination",  "color": '#ff7f0e'}
+        ,"for" : {'name': "Force",           "color": '#d62728'}
         ,"mrk" : {'name': "Markov analyser", "color": '#9467bd'}
         }
+
+_DIM_MAX      =  10  # Maximum allowed dimension for the Markov process
+_DIM_NEXT_OBS =   5  # Minimum observations as count of values needed for creating next dimension
+_DIM_NEXT_DIS = 0.2  # Minimum discrimination needed for next dimension creation
 
 #==============================================================================
 # Module's variables
@@ -43,10 +48,10 @@ class IMarkov(InfoData):
     #==========================================================================
     # Constructor & utilities
     #--------------------------------------------------------------------------
-    def __init__(self, name, dim:int=1, register=True):
+    def __init__(self, name, register=True):
         "Calls constructor of IMarkov process analyser/generator"
 
-        logger.debug(f"{name}.constructor: Creating IMarkov object with dim={dim}")
+        logger.debug(f"{name}.constructor: Creating IMarkov object")
 
         #----------------------------------------------------------------------
         # Super constructor
@@ -57,7 +62,7 @@ class IMarkov(InfoData):
         #----------------------------------------------------------------------
         # IMarkov specific parameters
         #----------------------------------------------------------------------
-        self.param['dim'] = {'label': 'Počet vnímaných stavov', 'value': dim, 'type': 'int'}  # Dimension, e.g. number of previous states to consider in the Markov process
+        self.param['dis_min'] = {'label': 'Minimálna diskriminácia', 'value': _DIM_NEXT_DIS, 'type': 'real'}  # Minimum discrimitaion needed for the next dimension creation
 
         #----------------------------------------------------------------------
         # Private datove polozky triedy
@@ -69,7 +74,7 @@ class IMarkov(InfoData):
         #----------------------------------------------------------------------
         # Dynamic variables of the Markov process, used to store the last dim observed values
         #----------------------------------------------------------------------
-        self.actVals     = []     # List of actual values for this Markov process, length = dim
+        self.obsVals     = []     # List of potentialy observed values for this Markov process, max length = _DIM_MAX
         self.actPoint    = None   # Active InfoPoint in this Markov object
         self.needCompute = False  # Flag if probabilities and gains need to be recomputed
 
@@ -86,14 +91,14 @@ class IMarkov(InfoData):
         """Returns list of params to be asked from the user during create dialogue.
         """
 
-        return ['dim']
+        return ['dis_min']
 
     #--------------------------------------------------------------------------
     def useCreateParams(self):
         """Use the class-specific parameters obtained during the creation of the InfoData.
         """
 
-        self.setDim(self.param['dim']['value'])
+        pass
 
     #--------------------------------------------------------------------------
     def reset(self):
@@ -110,7 +115,7 @@ class IMarkov(InfoData):
         self.totObs      = 0
         self.eqProb      = 1
 
-        self.actVals     = []
+        self.obsVals     = []
         self.actPoint    = None
         self.needCompute = False
 
@@ -169,13 +174,13 @@ class IMarkov(InfoData):
         if struct:
             dat['ver'           ] = _VER
             dat['axeName'       ] = self.axeNameByKey('x')
-            dat['idType'        ] = self.param['idType']['value']
-            dat['ipType'        ] = self.param['ipType']['value']
-            dat['dim'           ] = self.param['dim']['value']
+            dat['idType'        ] = self.param['idType' ]['value']
+            dat['ipType'        ] = self.param['ipType' ]['value']
+            dat['dis_min'       ] = self.param['dis_min']['value']
             dat['mrkPro'        ] = self.mrkPro
             dat['totObs'        ] = self.totObs
             dat['eqProb'        ] = self.eqProb
-            dat['actVals'       ] = self.actVals
+            dat['actVals'       ] = self.obsVals
 
             #------------------------------------------------------------------
             # Add each structural field as a separate message line.
@@ -242,37 +247,10 @@ class IMarkov(InfoData):
         return {'res': 'OK', 'dat': dat, 'msg': msg}
 
     #--------------------------------------------------------------------------
-    def getDim(self) -> int:
-        """Returns the dimension of the Markov analyser.
-        """
-        return self.param['dim']['value']
-
-    #--------------------------------------------------------------------------
-    def setDim(self, dim:int):
-        """Sets the dimension of the Markov analyser.
-        """
-
-        logger.debug(f"{self.param['name']['value']}.setDim: dim={dim}")
-
-        #----------------------------------------------------------------------
-        # Check if the dimension is valid
-        #----------------------------------------------------------------------
-        if dim < 1:
-            logger.error(f"{self.param['name']['value']}.setDim: Invalid dimension {dim}, must be >= 1")
-            return
-
-        #----------------------------------------------------------------------
-        # Reset analyser and set the dimension
-        #----------------------------------------------------------------------
-        self.reset()
-        self.param['dim']['value'] = dim
-
-        #----------------------------------------------------------------------
-        logger.info(f"{self.param['name']['value']}.setDim: Markov analyser dimension set to {self.param['dim']['value']}")
-
-    #--------------------------------------------------------------------------
     def actPoints(self) -> list:
         """Returns list of the active Points in the Markov process.
+        List is achieved by recursively collecting active points from the current Markov analyser and any nested analysers.
+        This list is different from the list of self.obsVals; obsVals is list of potential values to observe only.
         """
 
         logger.debug(f"{self.param['name']['value']}.actPoints:")
@@ -446,11 +424,10 @@ class IMarkov(InfoData):
     def _moveFwd(self, val:int, *, observe:bool=False, generate:bool=False) -> dict|None:
         """Move values of the chain of Markov analysers forward with the new observation value.
 
-        1. Move window of the Markov process forward one step
-           M(dim).val <- M(dim-1).val <- M(dim-2).val <- ... <- M(1).val
+        1. Move window of values to be observed forward one step
+           val -> obsVals[0] -> obsVals[1] -> ... (maximum _DIM_MAX values)
 
-        2. Activate the InfoPoints in each dimension > 1 according to the shifted values,
-           activate the InfoPoint with pos == val in the last dimension of the Markov process.
+        2. Activate the InfoPoints in each dimension according to the shifted values.
 
         3. Returns the characteristics dict of the activated InfoPoint if successful, None otherwise.
         """
@@ -458,49 +435,47 @@ class IMarkov(InfoData):
         logger.debug(f"{self.param['name']['value']}.__moveFwd: val={val}")
 
         #----------------------------------------------------------------------
-        # Move one step forward = last (dim-1) values from actVals plus new value val
-        # Note:
-        #     For dim=1, we keep the new value only (sliding window size = 1)
-        #     For dim=2, we keep the new value plus the last 1 value (sliding window size = 2)
-        #     etc.
+        # Move one step forward = new value is new head of the list, old values are shifted to the right
+        # List has max length = _DIM_MAX, older values are discarded
         #----------------------------------------------------------------------
-        dim = self.param['dim']['value']
-
-        if dim > 1: self.actVals = self.actVals[-(dim-1):] + [val]
-        else      : self.actVals = [val]
+        self.obsVals = ([val] + self.obsVals)[:_DIM_MAX]
 
         #----------------------------------------------------------------------
-        # Activate internal state of the Markov analyser according to the shifted values in actVals
+        # Activate internal state of the Markov analyser according to the shifted values in obsVals
         #----------------------------------------------------------------------
-        return self._activate(actVals=self.actVals.copy(), observe=observe, generate=generate)
+        return self._activate(obsVals=self.obsVals.copy(), observe=observe, generate=generate)
 
     #--------------------------------------------------------------------------
-    def _activate(self, actVals:list, *, observe:bool=False, generate:bool=False) -> dict|None:
-        """Activate the Markov analyser according to the list of values in actVals.
+    def _activate(self, obsVals:list, *, observe:bool=False, generate:bool=False) -> dict|None:
+        """Activate the Markov analyser according to the list of values in obsVals.
 
-        1. For each dimension of the Markov process, find or create InfoPoint with val == actVals[dim].
+        1. For each dimension of the Markov process, find or create InfoPoint with val == obsVals[dim].
+
         2. If values remain and this is not the last dimension, create the next
            Markov analyser and dive into it.
+
         3. If observe==True, update the observation count for the activated InfoPoint
            and total observation count for this dimension.
+
         4. If generate==True, generate the next value based on the activated InfoPoint.
-        5. else return dict of characteristics if activation was successful, None otherwise.
+
+        5. Otherwise, return dict of characteristics if activation was successful, None otherwise.
         """
 
-        logger.debug(f"{self.param['name']['value']}._activate: actVals={actVals}, observe={observe}, generate={generate}")
+        logger.debug(f"{self.param['name']['value']}._activate: obsVals={obsVals}, observe={observe}, generate={generate}")
         toRet = None
 
         #----------------------------------------------------------------------
         # Check length of the actVals list
         #----------------------------------------------------------------------
-        if len(actVals) == 0:
-            logger.error(f"{self.param['name']['value']}._activate: actVals list is empty, cannot activate dim={self.param['dim']['value']}")
+        if len(obsVals) == 0:
+            logger.error(f"{self.param['name']['value']}._activate: obsVals list is empty, cannot activate")
             return None
 
         #----------------------------------------------------------------------
-        # Pop the leftmost value from actVals and use it as the new observation value for this dimension
+        # Pop the leftmost value from obsVals and use it as the new observation value for this dimension
         #----------------------------------------------------------------------
-        val = actVals.pop(0)
+        val = obsVals.pop(0)
         logger.debug(f"{self.param['name']['value']}._activate: val={val}")
 
         #----------------------------------------------------------------------
@@ -521,24 +496,34 @@ class IMarkov(InfoData):
             self.needCompute = True
 
         #----------------------------------------------------------------------
-        # If some actValue left, dive into the next dimension
-        # An incomplete initial window is a valid observation
+        # If some obsValue left, try to dive into the next dimension
         #----------------------------------------------------------------------
-        if len(actVals) > 0:
+        if len(obsVals) > 0:
 
             #------------------------------------------------------------------
-            # Get or create Markov analyser for the next dimension
+            # Try to get the Markov analyser for the next dimension
             #------------------------------------------------------------------
             nextMark = self.actPoint._vals.get('mrk', None)
 
-            if nextMark is None or not isinstance(nextMark, IMarkov):
-                nextMark = IMarkov(name=f"{self.param['name']['value']}/({val})", dim=self.param['dim']['value']-1, register=False)
+            if nextMark is not None and isinstance(nextMark, IMarkov):
+
+                #--------------------------------------------------------------
+                # Markov analyser for the next dimension does exist already
+                #--------------------------------------------------------------
+                toRet = nextMark._activate(obsVals=obsVals, observe=observe, generate=generate)
+
+            else:
+                #--------------------------------------------------------------
+                # Markov analyser for the next dimension does not exist, create it
+                #--------------------------------------------------------------
+
+                nextMark = IMarkov(name=f"{self.param['name']['value']}/({val})", register=False)
                 self.actPoint.setVal('mrk', nextMark)
+
 
             #------------------------------------------------------------------
             # Return result from the next dimension
             #------------------------------------------------------------------
-            toRet = nextMark._activate(actVals=actVals, observe=observe, generate=generate)
 
         else:
             #------------------------------------------------------------------
@@ -732,6 +717,18 @@ class IMarkov(InfoData):
         #----------------------------------------------------------------------
         return toRet
 
+    #--------------------------------------------------------------------------
+    def _discrimination(self)->float:
+
+        """Computes the discrimination <0,1> for selected point in this Markov analyser
+        """
+        logger.debug(f"{self.param['name']['value']}._discrimination")
+
+        # Implement the discrimination computation logic here
+        return NotImplemented
+
+    #--------------------------------------------------------------------------
+    # Markov data manipulation
     #--------------------------------------------------------------------------
     def _getPoint(self, val:int, create=False):
         """Returns InfoPoint in this Markov analyser with pos = val.

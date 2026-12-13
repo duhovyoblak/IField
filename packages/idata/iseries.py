@@ -283,13 +283,15 @@ class ISeries(InfoData):
             logger.warning(f"{self.param['name']['value']}.autoSimilarMarkov: Missing 'dim' parameter")
             return None
 
+        dim = params.get('dim', 1)
+
         #----------------------------------------------------------------------
         # Pripravim interny markovov model ak neexistuje
         #----------------------------------------------------------------------
-        if self.markov is None:
+        if self.markov is None or self.markov.getDim() != dim:
 
             self.markov = InfoData.new(name=f'Markov({self.valNameByKey(inKey)})', iDataType='IMarkov')
-            self.markov.setDim(params.get('dim', 1))
+            self.markov.setDim(dim)
 
         #----------------------------------------------------------------------
         # Ziskam pracovny zoznam InfoPoints na aplikovanie metody (subData)
